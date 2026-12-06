@@ -111,6 +111,13 @@ public class BootResponder implements iIDPReceiver {
 					try {
 						long bootFileId = Long.parseLong(parts[3], 8);
 						File bootFile = new File(this.baseDir, parts[4]);
+						if (!bootFile.exists()) {
+							// the names in the profile come from a case-insensitive file system
+							File[] candidates = this.baseDir.listFiles((d, n) -> n.equalsIgnoreCase(parts[4]));
+							if (candidates != null && candidates.length > 0) {
+								bootFile = candidates[0];
+							}
+						}
 						if (bootFile.exists() && bootFile.canRead() && !bootFile.isDirectory()) {
 							this.bootFiles.put(bootFileId, bootFile);
 							this.logf("bootSvc: bootFileId 0x%012X -> %s\n", bootFileId, parts[4]);
