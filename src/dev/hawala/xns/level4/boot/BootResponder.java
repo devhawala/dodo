@@ -239,6 +239,9 @@ public class BootResponder implements iIDPReceiver {
 					this.dumpSpp("## bootSvc - reply SPP:", dataSpp);
 					this.sender.send(dataSpp.idp);
 					this.logf("## bootSvc - sent 2nd SPP reply as data packet (skipped connect handskake)\n");
+					if (request.isAtEnd()) {
+						this.sendCloseRequest(rcvIdp, otherConnectionID, myConnectionID, request.nextPageToSend());
+					}
 				} catch (FileNotFoundException e) {
 					this.logf(
 						"## bootSvc : ERROR -> failed to access bootfile boot-file-number 0x%012X: %s\n",
@@ -320,6 +323,14 @@ public class BootResponder implements iIDPReceiver {
 				
 				// finally send the packet
 				this.sendIDP(rplySpp);
+				
+				// a booting machine having got all it needs from the boot file no longer
+				// acknowledges the data packets, it only waits for the close request (and
+				// runs into a timeout if there is none): so do not wait for the acknowledge
+				// of the last page, but let the close request directly follow the last page
+				if (rplySpp.getDatastreamType() == SST_DATA && request.isAtEnd()) {
+					this.sendCloseRequest(rcvIdp, rcvSpp.getSrcConnectionId(), rcvSpp.getDstConnectionId(), request.nextPageToSend());
+				}
 			} else if (sst == SppConnection.SST_CLOSE_REQUEST || sst == SppConnection.SST_CLOSE_CONFIRM) {
 				// this is either:
 				// -> a request from the booting machine to close: reply with close confirmation
@@ -343,6 +354,20 @@ public class BootResponder implements iIDPReceiver {
 			}
 		}
 		
+	}
+	
+	private void sendCloseRequest(IDP rcvIdp, int dstConnectionId, int srcConnectionId, int seqNo) {
+		this.logln("## bootSvc: ... reached end-of-bootfile, sending close request after last page");
+		SPP closeSpp = new SPP();
+		closeSpp.idp.asReplyTo(rcvIdp);
+		closeSpp
+			.setDstConnectionId(dstConnectionId)
+			.setSrcConnectionId(srcConnectionId)
+			.setAllocationNumber(0)
+			.setAcknowledgeNumber(0)
+			.setDatastreamType((byte)SppConnection.SST_CLOSE_REQUEST)
+			.setSequenceNumber(seqNo);
+		this.sendIDP(closeSpp);
 	}
 	
 	private void sendIDP(SPP spp) {
@@ -484,8 +509,9 @@ public class BootResponder implements iIDPReceiver {
 		
 		private int lastPageSent = -1;
 		private byte[] page = new byte[512];
+		private int pageLength = 0;
 		
-		private Request(InputStream s) {
+		private Request(BufferedInputStream s) {
 			this.src = s;
 		}
 		
@@ -511,13 +537,29 @@ public class BootResponder implements iIDPReceiver {
 			}
 			spp.wrBytes(0, count, this.page, 0, count);
 			spp.setPayloadLength(count);
+			this.pageLength = count;
 			this.lastPageSent++;
 			return true;
 		}
 		
+		// returns true if all pages of the boot file were handed out
+		public boolean isAtEnd() {
+			if (this.src == null) {
+				return true;
+			}
+			try {
+				this.src.mark(1);
+				boolean atEnd = this.src.read() < 0;
+				this.src.reset();
+				return atEnd;
+			} catch (IOException e) {
+				return false;
+			}
+		}
+		
 		public void resendLastPacket(SPP spp) {
-			spp.wrBytes(0, this.page.length, this.page, 0, this.page.length);
-			spp.setPayloadLength(this.page.length);
+			spp.wrBytes(0, this.pageLength, this.page, 0, this.pageLength);
+			spp.setPayloadLength(this.pageLength);
 		}
 		
 		public void close() {
